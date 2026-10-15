@@ -32,3 +32,8 @@ export const DEFAULT_LOG_LEVEL: LogLevel = "info";
 // refused rather than ignored, and nothing under the prefix is forwarded to the
 // debugger: the WINE* family a wineprefix needs would otherwise sweep it in.
 export const CONFIG_VAR_PREFIX = "WINEDBG_MCP_";
+
+// Tool-result cap for winedbg_execute. Separate from the session's 1MiB prompt
+// buffer: this one is what the client is handed, and the tail is what is kept
+// because the prompt sits at the end of the reply.
+export const MAX_EXECUTE_OUTPUT_BYTES = 64 * 1024;

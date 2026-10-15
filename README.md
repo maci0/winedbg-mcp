@@ -24,7 +24,7 @@ Source layout, one concern per module:
 | Path | Concern |
 | --- | --- |
 | `src/index.ts` | entrypoint: config load, transport, process lifecycle |
-| `src/cli.ts` | the command line: `--help`, `--version`, argument errors |
+| `src/cli.ts` | the command line: `schema`, `--help`, `--version`, `-o`, argument errors |
 | `src/tools.ts` | the MCP tool list and the call dispatch |
 | `src/validate.ts` | validation of untyped tool arguments |
 | `src/session.ts` | the winedbg child process and its prompt protocol |
@@ -167,7 +167,7 @@ with nothing to scrape, so the log is the whole surface.
 
 - **`winedbg_start`**: Start or attach to `winedbg`. Use this before running any commands. Optional `args` are passed to `winedbg` unchanged, so anything it accepts works: the program to launch (e.g. `{"args": ["myapp.exe"]}`) or a PID to attach to (`{"args": ["1234"]}`). `args` must be an array of strings; a bare string is rejected rather than split into one argument per character. At most 64 entries, each at most 4096 characters, none carrying a NUL: an argv entry is cut at the first NUL by the C runtime, and an unbounded array is a caller filling the process table rather than a debugging session. Repeating the call with the same `args` is safe and launches nothing: it answers with the session already at its prompt, whether the first call is still waiting for that prompt or has been there for a while, and says that it launched nothing. A client that re-sends a start it never saw answered, or a model that repeats a call, therefore gets one debugger and one debuggee rather than a second launch of a program that has effects of its own. `args` naming something else is a different request and is refused.
 - **`winedbg_execute`**: Execute one command in the active `winedbg` session (e.g., `{"command": "bt"}`).
-  Takes an optional `timeout` in milliseconds (minimum 1, maximum 600000), defaulting to `WINEDBG_MCP_COMMAND_TIMEOUT_MS` so a deployment can set it once rather than on every call. The command is at most 4096 characters and carries no line break or NUL, for the reason under command framing below. This is the one tool that is not replay-safe: a repeated call runs the command again, so a `step`, a `cont` or anything that writes debugger state advances the program a second time.
+  Takes an optional `timeout` in milliseconds (minimum 1, maximum 600000), defaulting to `WINEDBG_MCP_COMMAND_TIMEOUT_MS` so a deployment can set it once rather than on every call. The command is at most 4096 characters and carries no line break or NUL, for the reason under command framing below. This is the one tool that is not replay-safe: a repeated call runs the command again, so a `step`, a `cont` or anything that writes debugger state advances the program a second time. A reply longer than 65536 bytes keeps the tail, sets `truncated` on `structuredContent` (`{output, truncated}`), and prefixes the text channel with `[truncated]`. A shorter reply is the debugger text unchanged. The session's own 1MiB buffer, below, is a separate cap.
 - **`winedbg_stop`**: Stop the active `winedbg` session. A start that follows a stop waits for the stopped debugger to be gone, so alternating the two cannot leave one detached process group, each holding a debuggee, per cycle. A stop returns once the signal is sent, since a tool call should not be held open for a grace period; the wait happens where nothing is waiting on it, in the next `winedbg_start` and in the server's own exit on SIGINT, SIGTERM or the end of stdin. Calling it again, or with nothing running, signals nothing a second time and still reports success.
 
 ### Audit log
@@ -237,10 +237,9 @@ When the server itself is exiting there is no time left to ask, so it signals
 
 ## Command line
 
-The server takes no positional arguments and no options other than the two
-below. Everything else is the environment, and a flag does not exist to
-override it, so a client configuration cannot pass a misspelled flag and have
-the server start on the defaults anyway.
+The server takes no configuration on the command line. A misspelled flag is a
+usage error rather than a start on the defaults. Configuration stays in
+`WINEDBG_MCP_*`. No secrets are accepted on argv.
 
 ```
 Usage: winedbg-mcp [OPTION]
@@ -248,24 +247,42 @@ Usage: winedbg-mcp [OPTION]
 Options:
   -h, --help       Print this help and exit
   -V, --version    Print the version and exit
+      schema [command]
+                   Print the clispec 0.3 document and exit
+  -o, --output=<format>
+                   auto, text, or json (usage errors only)
 ```
 
+`schema` prints one JSON document and exits 0. It does not start winedbg and
+does not read the environment. `schema serve` keeps that command. The document
+says `serve` is non-idempotent and opaque (`application/x-ndjson`): another
+process is not a replay, and a debugger command can change the debuggee.
+`schema`, `help`, and `version` are read-only. Help and version stay text even
+with `-o json`.
+
+`-o json` on a usage error writes one stderr line,
+`{"error":{"kind":"usage","message":"...","hint":"..."}}`, and leaves stdout
+empty. `-o text` and the default stay the human usage text. While serving, the
+flag is ignored and stdout is the protocol stream only.
+
 `--` ends the options. The server takes no operands, so anything after it is
-refused the same way an unknown flag is.
+refused the same way an unknown flag is. The word `serve` is not an argument.
 
 | Invocation | Stream | Exit |
 | --- | --- | --- |
 | `winedbg-mcp` | Serves JSON-RPC on stdin/stdout | 0 on SIGINT, SIGTERM, or end of stdin, after winedbg and the debuggee it started are waited for (up to 6s) |
+| `winedbg-mcp schema` | One clispec 0.3 document on stdout | 0 |
 | `winedbg-mcp --help` | Help on stdout | 0 |
 | `winedbg-mcp --version` | The `package.json` version on stdout | 0 |
 | `winedbg-mcp --anything-else` | The offending argument, the one-line usage, and a pointer to `--help`, on stderr | 2 |
+| `winedbg-mcp -o json --anything-else` | The usage envelope as the last stderr line; stdout empty | 2 |
 | `winedbg-mcp` with an unusable environment value | The reason and the variable, on stderr | 1 |
 
-stdout carries protocol traffic and nothing else, so `winedbg-mcp --help | less`
-and `winedbg-mcp --version` both behave, and every diagnostic goes to stderr.
-The command line is resolved before the environment, so `--help` and
-`--version` still work in a deployment whose `WINEDBG_MCP_*` value the server
-would otherwise refuse to start on.
+stdout carries protocol traffic and nothing else while serving, so
+`winedbg-mcp --help | less` and `winedbg-mcp --version` both behave, and every
+diagnostic goes to stderr. The command line is resolved before the environment,
+so `schema`, `--help`, and `--version` still work in a deployment whose
+`WINEDBG_MCP_*` value the server would otherwise refuse to start on.
 
 ## Tests
 

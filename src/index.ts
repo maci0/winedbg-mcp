@@ -11,12 +11,13 @@ import { WinedbgSession } from "./session.js";
 import { callTool, describeTools, type ToolResult } from "./tools.js";
 import { SERVER_VERSION } from "./version.js";
 
-// The command line is resolved before the environment, so --help and --version
-// still work in a deployment whose environment the server would refuse to run
-// on.
+// The command line is resolved before the environment, so schema, --help, and
+// --version still work in a deployment whose environment the server would
+// refuse to run on. A usage envelope is stderr only, and serving writes no
+// clispec document on stdout.
 const argv = process.argv.slice(2);
 try {
-  const action = parseCliArgs(argv);
+  const action = parseCliArgs(argv, process.stdout.isTTY === true);
   if (action.kind === "help") {
     process.stdout.write(action.usage);
     process.exit(0);
@@ -25,11 +26,26 @@ try {
     process.stdout.write(`${action.version}\n`);
     process.exit(0);
   }
+  if (action.kind === "schema") {
+    process.stdout.write(action.body);
+    process.exit(0);
+  }
 } catch (error) {
   if (error instanceof UsageError) {
-    process.stderr.write(
-      `winedbg-mcp: ${error.message}\n${USAGE_LINE}\nTry 'winedbg-mcp --help' for the accepted arguments.\n`,
-    );
+    if (error.json) {
+      const envelope = {
+        error: {
+          kind: "usage",
+          message: `winedbg-mcp: ${error.message}`,
+          hint: "Try 'winedbg-mcp --help' for the accepted arguments.",
+        },
+      };
+      process.stderr.write(`${JSON.stringify(envelope)}\n`);
+    } else {
+      process.stderr.write(
+        `winedbg-mcp: ${error.message}\n${USAGE_LINE}\nTry 'winedbg-mcp --help' for the accepted arguments.\n`,
+      );
+    }
     process.exit(2);
   }
   // --version reads the manifest this process was installed from, so a failure

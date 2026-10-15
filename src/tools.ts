@@ -1,6 +1,6 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { COMMAND_TIMEOUT_VAR } from "./config.js";
-import { MAX_COMMAND_TIMEOUT_MS } from "./constants.js";
+import { MAX_COMMAND_TIMEOUT_MS, MAX_EXECUTE_OUTPUT_BYTES } from "./constants.js";
 import { describeError } from "./logger.js";
 import type { WinedbgSession } from "./session.js";
 import { optionalTimeout, requireString, requireStringArray } from "./validate.js";
@@ -11,6 +11,7 @@ export type ToolSession = Pick<WinedbgSession, "start" | "executeCommand" | "sto
 export type ToolResult = {
   content: { type: "text"; text: string }[];
   isError?: true;
+  structuredContent?: { output: string; truncated: boolean };
 };
 
 /**
@@ -26,6 +27,7 @@ export function describeTools(defaultCommandTimeoutMs: number) {
       name: "winedbg_start",
       description:
         "Start or attach winedbg. Use this before running any commands. You can optionally provide arguments like the path to a .exe to launch, or a PID to attach to. Repeating this call with the same args returns the session already running rather than launching a second debugger; different args are refused.",
+      annotations: { idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: {
@@ -39,8 +41,8 @@ export function describeTools(defaultCommandTimeoutMs: number) {
     },
     {
       name: "winedbg_execute",
-      description:
-        "Execute one command in the active winedbg session. (e.g., 'bt', 'step', 'break main'). One command per call: multi-line input is rejected. This requires winedbg_start to have been called. This runs the command again on every call: do not repeat a call that steps, continues or writes debugger state unless you mean to run it twice.",
+      description: `Execute one command in the active winedbg session. (e.g., 'bt', 'step', 'break main'). One command per call: multi-line input is rejected. This requires winedbg_start to have been called. This runs the command again on every call: do not repeat a call that steps, continues or writes debugger state unless you mean to run it twice. A reply longer than ${MAX_EXECUTE_OUTPUT_BYTES} bytes keeps the tail and sets truncated, so the cut is visible.`,
+      annotations: { idempotentHint: false },
       inputSchema: {
         type: "object",
         properties: {
@@ -60,6 +62,7 @@ export function describeTools(defaultCommandTimeoutMs: number) {
       name: "winedbg_stop",
       description:
         "Stop the active winedbg session. Repeating this call, or calling it with nothing running, ends nothing further and reports success.",
+      annotations: { idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: {},
@@ -70,6 +73,39 @@ export function describeTools(defaultCommandTimeoutMs: number) {
 
 function textResult(body: string): ToolResult {
   return { content: [{ type: "text", text: body }] };
+}
+
+/** Last maxBytes of UTF-8, never splitting a code point. The head is what gets dropped. */
+function tailUtf8(text: string, maxBytes: number): { output: string; truncated: boolean } {
+  const buf = Buffer.from(text);
+  if (buf.length <= maxBytes) return { output: text, truncated: false };
+  let start = buf.length - maxBytes;
+  while (start < buf.length) {
+    const byte = buf[start] ?? 0;
+    if ((byte & 0xc0) !== 0x80) break;
+    start++;
+  }
+  if (start >= buf.length) return { output: "", truncated: true };
+  return { output: buf.subarray(start).toString("utf8"), truncated: true };
+}
+
+function executeResult(output: string): ToolResult {
+  if (output === "") {
+    return {
+      content: [{ type: "text", text: "(Command executed successfully, no output)" }],
+      structuredContent: { output: "", truncated: false },
+    };
+  }
+  const capped = tailUtf8(output, MAX_EXECUTE_OUTPUT_BYTES);
+  return {
+    content: [
+      {
+        type: "text",
+        text: capped.truncated ? `[truncated]\n${capped.output}` : capped.output,
+      },
+    ],
+    structuredContent: { output: capped.output, truncated: capped.truncated },
+  };
 }
 
 /**
@@ -100,7 +136,7 @@ export async function callTool(
         const command = requireString(args?.["command"], "command");
         const timeout = optionalTimeout(args?.["timeout"], defaultCommandTimeoutMs);
         const output = await session.executeCommand(command, timeout);
-        return textResult(output || "(Command executed successfully, no output)");
+        return executeResult(output);
       }
 
       case "winedbg_stop": {

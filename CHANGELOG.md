@@ -10,6 +10,23 @@ the newest section dated below is not the version the package declares. A
 release renames `## [Unreleased]` to the version it ships; `CONTRIBUTING.md`
 section 4 is the order.
 
+## [2.2.0] - 2026-10-15
+
+### Added
+
+- `winedbg-mcp schema` prints one clispec 0.3 document and exits 0. It does not
+  need the winedbg binary or a usable `WINEDBG_MCP_*` environment.
+- `-o json` / `--output json` on a usage error writes one envelope line to
+  stderr and leaves stdout empty. Help and version stay text. The serving
+  process ignores the flag, and stdout stays the protocol stream.
+- `winedbg_start` and `winedbg_stop` advertise `idempotentHint: true`.
+  `winedbg_execute` advertises `idempotentHint: false`.
+- `winedbg_execute` keeps at most 65536 bytes of a reply, the tail, and sets
+  `truncated`. The text channel prefixes `[truncated]` when the tail was cut.
+  `structuredContent` is `{output, truncated}`. A shorter reply is unchanged.
+  This cap is the tool result. The session still keeps a 1MiB prompt buffer of
+  its own.
+
 ## [2.1.0] - 2026-09-28
 
 ### Changed

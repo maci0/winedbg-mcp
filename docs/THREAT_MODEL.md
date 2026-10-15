@@ -68,7 +68,7 @@ configuration, not about the environment the process holds, which is row 2.
 | Entry point | Type | Reaches | Validation |
 | --- | --- | --- | --- |
 | JSON-RPC over stdio | Transport | The client's configuration of the server | None at the transport (`src/index.ts:131-132`) |
-| Command-line arguments | Process argv, set by whoever launches the server | `src/cli.ts:3-36` | Only `-h`, `--help` and `--version` are accepted; every other argument, including a positional one, raises a usage error naming it and exits 2, before the environment is read (`src/cli.ts:48-61`, `src/index.ts:17-32`). No argument value reaches the child |
+| Command-line arguments | Process argv, set by whoever launches the server | `src/cli.ts` | `-h`, `--help`, `--version`, `schema`, and `-o`/`--output` are accepted. Every other argument, including a positional one, raises a usage error naming it and exits 2, before the environment is read (`src/cli.ts`, `src/index.ts`). No argument value reaches the child. `-o json` changes only the usage-error bytes on stderr. |
 | `package.json` on disk | File read at startup for the version string | The string reported to MCP clients (`src/cli.ts:67-73`) | Type and non-empty only; a file the server does not own decides the answer |
 | Runtime and path the client launches | Deployment choice: `bun` on the built file, `node` 18+ on the same file, or the sources under `bun run dev` (`README.md:51-52`, `README.md:66-69`) | Whichever host runs it | None. Both hosts are exercised by `scripts/verify-artifact.sh:30-35`, and the `node` requirement is a floor with no upper bound (`README.md:51-52`) |
 | `tools/list` | Request | A fixed tool list built once (`src/tools.ts:16-59`, `src/index.ts:62`) | None needed |

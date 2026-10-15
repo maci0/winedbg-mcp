@@ -141,6 +141,50 @@ describe("winedbg-mcp --version", () => {
   );
 });
 
+describe("winedbg-mcp schema", () => {
+  test(
+    "prints a clispec 0.3 document and exits 0 with no binary and a bad environment",
+    async () => {
+      const { code, stdout, stderr } = await run(["schema"], { WINEDBG_MCP_READY_TIMEOUT_MS: "0" });
+      expect(code).toBe(0);
+      expect(stderr).toBe("");
+      const doc = JSON.parse(stdout) as {
+        clispec: string;
+        name: string;
+        version: string;
+        commands: Array<{ name: string; effects: string; output_kind?: string; media_type?: string }>;
+        errors: Array<{ kind: string; exit_code: number }>;
+        output: { tty: string; piped: string };
+        global_args: unknown[];
+      };
+      expect(doc.clispec).toBe("0.3");
+      expect(doc.name).toBe("winedbg-mcp");
+      expect(doc.version).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(doc.output).toEqual({ tty: "text", piped: "text" });
+      expect(doc.global_args.length).toBeGreaterThan(0);
+      expect(doc.errors.some((error) => error.kind === "usage" && error.exit_code === 2)).toBe(true);
+      const serve = doc.commands.find((command) => command.name === "serve");
+      expect(serve).toMatchObject({
+        effects: "non_idempotent",
+        output_kind: "opaque",
+        media_type: "application/x-ndjson",
+      });
+      expect(doc.commands.find((command) => command.name === "schema")?.effects).toBe("read_only");
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "stays JSON when -o text is set",
+    async () => {
+      const { code, stdout } = await run(["-o", "text", "schema"]);
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout).clispec).toBe("0.3");
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe("winedbg-mcp with an unknown argument", () => {
   test(
     "names the argument on stderr and exits 2, leaving stdout empty",
@@ -151,6 +195,53 @@ describe("winedbg-mcp with an unknown argument", () => {
       expect(stderr).toContain("--config=foo");
       expect(stderr).toContain("Usage: winedbg-mcp");
       expect(stderr).toContain("--help");
+      expect(stderr.startsWith("{")).toBe(false);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "-o json writes the envelope as the last stderr line and leaves stdout empty",
+    async () => {
+      const { code, stdout, stderr } = await run(["-o", "json", "--config=foo"]);
+      expect(code).toBe(2);
+      expect(stdout).toBe("");
+      const lines = stderr.split("\n").filter((line) => line !== "");
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0] ?? "")).toEqual({
+        error: {
+          kind: "usage",
+          message: "winedbg-mcp: Unknown argument: --config=foo",
+          hint: "Try 'winedbg-mcp --help' for the accepted arguments.",
+        },
+      });
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "-o text on a usage error is not JSON",
+    async () => {
+      const { code, stdout, stderr } = await run(["-o", "text", "--config=foo"]);
+      expect(code).toBe(2);
+      expect(stdout).toBe("");
+      expect(stderr.startsWith("{")).toBe(false);
+      expect(stderr).toContain("Usage: winedbg-mcp");
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "-o json does not turn version into JSON",
+    async () => {
+      const manifest = (await Bun.file(new URL("../package.json", import.meta.url)).json()) as {
+        version: string;
+      };
+      const { code, stdout, stderr } = await run(["-o", "json", "--version"]);
+      expect(code).toBe(0);
+      expect(stderr).toBe("");
+      expect(stdout.trim()).toBe(manifest.version);
+      expect(stdout.startsWith("{")).toBe(false);
     },
     TEST_TIMEOUT_MS,
   );

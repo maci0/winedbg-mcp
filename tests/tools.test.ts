@@ -2,7 +2,7 @@
 // the entrypoint where nothing could reach it without starting a server.
 
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS } from "../src/constants.js";
+import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS, MAX_EXECUTE_OUTPUT_BYTES } from "../src/constants.js";
 import { callTool, describeTools, type ToolSession } from "../src/tools.js";
 
 // The value a deployment with no WINEDBG_MCP_COMMAND_TIMEOUT_MS runs on.
@@ -32,6 +32,13 @@ describe("tool list", () => {
     if (!tool) throw new Error(`no tool named ${name}`);
     return tool.inputSchema;
   }
+
+  test("advertises idempotentHint on the three tools", () => {
+    const byName = new Map(describeTools(DEPLOY_TIMEOUT_MS).map((tool) => [tool.name, tool.annotations]));
+    expect(byName.get("winedbg_start")?.idempotentHint).toBe(true);
+    expect(byName.get("winedbg_stop")?.idempotentHint).toBe(true);
+    expect(byName.get("winedbg_execute")?.idempotentHint).toBe(false);
+  });
 
   test("names the three tools the handler dispatches", () => {
     expect(describeTools(DEPLOY_TIMEOUT_MS).map((tool) => tool.name)).toEqual([
@@ -130,6 +137,25 @@ describe("callTool", () => {
   test("execute reports the debugger output", async () => {
     const result = await call(stubSession(), "winedbg_execute", { command: "bt" });
     expect(result.content[0]?.text).toContain("#0 0x7b");
+    expect(result.structuredContent).toEqual({
+      output: "bt\n#0 0x7b\nWine-dbg>",
+      truncated: false,
+    });
+  });
+
+  test("execute keeps the tail past the byte cap and says it was cut", async () => {
+    const output = `é${"b".repeat(MAX_EXECUTE_OUTPUT_BYTES - 1)}`;
+    const result = await call(stubSession({ executeCommand: async () => output }), "winedbg_execute", {
+      command: "bt",
+    });
+    const structured = result.structuredContent;
+    if (structured === undefined) throw new Error("expected structuredContent");
+    expect(structured.truncated).toBe(true);
+    expect(output.endsWith(structured.output)).toBe(true);
+    expect(Buffer.byteLength(structured.output)).toBeLessThanOrEqual(MAX_EXECUTE_OUTPUT_BYTES);
+    expect(result.content[0]?.text.startsWith("[truncated]\n")).toBe(true);
+    expect(result.content[0]?.text.endsWith(structured.output)).toBe(true);
+    expect(result.isError).toBeUndefined();
   });
 
   test("execute says so when the debugger answers with nothing", async () => {
@@ -137,6 +163,7 @@ describe("callTool", () => {
       command: "step",
     });
     expect(result.content[0]?.text).toBe("(Command executed successfully, no output)");
+    expect(result.structuredContent).toEqual({ output: "", truncated: false });
   });
 
   test("a bad argument is an error result, not a protocol failure", async () => {
