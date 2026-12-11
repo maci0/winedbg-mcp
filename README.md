@@ -1,4 +1,9 @@
-# winedbg-mcp
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo-light.svg" alt="winedbg-mcp" width="420">
+  </picture>
+</h1>
 
 An MCP server for interacting with `winedbg` (the Wine debugger). It wraps the interactive debugger so an LLM can drive it through MCP tools.
 
